@@ -910,13 +910,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "classic-ms-exp-tracker"
-version = "0.1.0"
-dependencies = [
- "gpui-kit",
-]
-
-[[package]]
 name = "cocoa"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3755,6 +3748,13 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "katsuragi"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
 ]
 
 [[package]]
