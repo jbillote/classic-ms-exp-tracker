@@ -175,6 +175,6 @@ fn main() {
                 window.set_window_title("Katsuragi");
                 cx.new(TimerView::new)
             })
-            .expect("Failed to open window");
+            .detach_and_log_err(cx);
         })
 }
