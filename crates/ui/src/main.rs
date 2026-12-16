@@ -1,35 +1,102 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::Disableable;
 use gpui_kit::*;
 
 struct TimerView {
     timer: Entity<Timer>,
+    /// Redraws the view once a second while the timer runs. Dropping it cancels it.
+    ticker: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimerState {
+    Stopped,
+    Running,
+    Paused,
 }
 
 struct Timer {
-    start: Instant,
-    paused: bool,
-    stopped: bool,
+    state: TimerState,
+    /// Time accumulated from previous running segments (before the last pause).
+    accumulated: Duration,
+    /// When the current running segment began. Only meaningful while `Running`.
+    resumed_at: Instant,
+}
+
+impl Timer {
+    fn elapsed(&self) -> Duration {
+        match self.state {
+            TimerState::Running => self.accumulated + self.resumed_at.elapsed(),
+            TimerState::Paused | TimerState::Stopped => self.accumulated,
+        }
+    }
+
+    fn start(&mut self) {
+        self.accumulated = Duration::ZERO;
+        self.resumed_at = Instant::now();
+        self.state = TimerState::Running;
+    }
+
+    fn stop(&mut self) {
+        self.accumulated = self.elapsed();
+        self.state = TimerState::Stopped;
+    }
+
+    fn pause(&mut self) {
+        if self.state == TimerState::Running {
+            self.accumulated = self.elapsed();
+            self.state = TimerState::Paused;
+        }
+    }
+
+    fn resume(&mut self) {
+        if self.state == TimerState::Paused {
+            self.resumed_at = Instant::now();
+            self.state = TimerState::Running;
+        }
+    }
 }
 
 impl TimerView {
     fn new(cx: &mut Context<Self>) -> Self {
         let timer = cx.new(|_| Timer {
-            start: Instant::now(),
-            paused: false,
-            stopped: true,
+            state: TimerState::Stopped,
+            accumulated: Duration::ZERO,
+            resumed_at: Instant::now(),
         });
 
-        Self {
-            timer,
-        }
+        Self { timer, ticker: None }
+    }
+
+    fn start_ticker(&mut self, cx: &mut Context<Self>) {
+        self.ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                // Redraw, then sleep until the displayed seconds value next changes.
+                let Ok(elapsed) = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.timer.read(cx).elapsed()
+                }) else {
+                    break;
+                };
+                let until_next_second =
+                    Duration::from_secs(1) - Duration::from_nanos(elapsed.subsec_nanos() as u64);
+                cx.background_executor().timer(until_next_second).await;
+            }
+        }));
+    }
+
+    fn stop_ticker(&mut self) {
+        self.ticker = None;
     }
 }
 
 impl Render for TimerView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let stopped = self.timer.read(cx).stopped;
+        let timer = self.timer.read(cx);
+        let state = timer.state;
+        let elapsed = timer.elapsed().as_secs();
 
         div()
             .flex()
@@ -38,7 +105,7 @@ impl Render for TimerView {
             .items_center()
             .justify_center()
             .gap_2()
-            .child("Hello World!")
+            .child(format!("{:02}:{:02}:{:02}", elapsed / 3600, (elapsed / 60) % 60, elapsed % 60))
             .child(
                 div()
                     .flex()
@@ -48,32 +115,45 @@ impl Render for TimerView {
                     .child(
                         Button::new("start-stop")
                             .primary()
-                            .label(if stopped { "Start" } else { "Stop" })
+                            .label(if state == TimerState::Stopped { "Start" } else { "Stop" })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let stopped = this.timer.read(cx).stopped;
-                                if stopped {
-                                    this.timer.update(cx, |timer, cx| {
-                                        timer.stopped = false;
-                                        timer.paused = false;
-                                        timer.start = Instant::now();
-                                        cx.notify();
-                                    });
+                                let starting = this.timer.update(cx, |timer, cx| {
+                                    let starting = timer.state == TimerState::Stopped;
+                                    if starting {
+                                        timer.start();
+                                    } else {
+                                        timer.stop();
+                                    }
+                                    cx.notify();
+                                    starting
+                                });
+                                if starting {
+                                    this.start_ticker(cx);
                                 } else {
-                                    this.timer.update(cx, |timer, cx| {
-                                        timer.stopped = true;
-                                        timer.paused = false;
-                                        cx.notify();
-                                    })
+                                    this.stop_ticker();
                                 }
                             })),
                     )
                     .child(
                         Button::new("pause")
                             .primary()
-                            .label("Pause")
+                            .label(if state == TimerState::Paused { "Resume" } else { "Pause" })
+                            .disabled(state == TimerState::Stopped)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let elapsed = this.timer.read(cx).start.elapsed().as_secs();
-                                println!("{:02}:{:02}:{:02}", elapsed / 3600, (elapsed / 60) % 60, elapsed % 60);
+                                let running = this.timer.update(cx, |timer, cx| {
+                                    match timer.state {
+                                        TimerState::Running => timer.pause(),
+                                        TimerState::Paused => timer.resume(),
+                                        TimerState::Stopped => {}
+                                    }
+                                    cx.notify();
+                                    timer.state == TimerState::Running
+                                });
+                                if running {
+                                    this.start_ticker(cx);
+                                } else {
+                                    this.stop_ticker();
+                                }
                             })),
                     ),
             )
